@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Chuyển giọng nói thành ngôn ngữ ký hiệu — giao tiếp hàng ngày." />
+    <title>Chuyển giọng nói → Ngôn ngữ ký hiệu</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="app-topbar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <div class="brand-text">
+            <span class="brand-name">VSL</span>
+            <span class="brand-tagline">Giọng nói → Ký hiệu</span>
+          </div>
+        </div>
+        <div class="pill" id="healthPill" role="status" aria-live="polite">Đang kiểm tra…</div>
+      </header>
+
+      <main class="container">
+        <header class="page-hero">
+          <h1>Chuyển giọng nói thành ngôn ngữ ký hiệu</h1>
+          <p class="page-lead">Nói hoặc nhập câu — hệ thống hiển thị chữ và video ký hiệu tương ứng.</p>
+        </header>
+
+        <div id="statusBar" class="statusBar" role="status" aria-live="polite"></div>
+
+      <section class="card card--section">
+        <div class="card-head">
+          <span class="card-step">1</span>
+          <h2>Nói hoặc thu âm</h2>
+        </div>
+        <div class="row">
+          <button id="btnStart" class="btn primary">Bắt đầu nói</button>
+          <button id="btnStop" class="btn" disabled>Dừng</button>
+          <button id="btnSend" class="btn" disabled>Nhận kết quả</button>
+          <span class="hint" id="recHint"></span>
+        </div>
+        <audio id="audioPreview" controls class="audio" hidden></audio>
+        <div class="small" id="audioMeta"></div>
+      </section>
+
+      <section class="card card--section">
+        <div class="card-head">
+          <span class="card-step">2</span>
+          <h2>Nhập câu hoặc chọn gợi ý</h2>
+        </div>
+        <div class="row">
+          <input id="textInput" class="input" placeholder="Ví dụ: Xin chào, bạn khỏe không?" aria-label="Ô nhập câu" />
+          <button id="btnConvertText" class="btn">Hiển thị ký hiệu</button>
+        </div>
+        
+        <div class="demoChips" id="demoChips" aria-label="Vietnamese demo sentences">
+          <button type="button" class="demoChip">Xin chào</button>
+          <button type="button" class="demoChip">Bạn khỏe không</button>
+          <button type="button" class="demoChip">Hôm nay bạn thế nào</button>
+          <button type="button" class="demoChip">Mình tên là Đạt</button>
+          <button type="button" class="demoChip">Bạn đang làm gì vậy</button>
+          <button type="button" class="demoChip">Cho mình hỏi được không</button>
+          <button type="button" class="demoChip">Giúp mình với</button>
+          <button type="button" class="demoChip">Cảm ơn</button>
+          <button type="button" class="demoChip">Xin lỗi</button>
+          <button type="button" class="demoChip">Hẹn gặp lại</button>
+          <button type="button" class="demoChip">Chúc bạn một ngày tốt lành</button>
+        </div>
+      </section>
+
+      <section class="card card--section">
+        <div class="card-head">
+          <span class="card-step">3</span>
+          <h2>Kết quả</h2>
+        </div>
+        <div class="grid2">
+          <div class="result-col">
+            <div class="label">Câu nghe được</div>
+            <div id="outText" class="box">(chưa có)</div>
+
+            <div class="label">Chuỗi từ ký hiệu</div>
+            <div id="outGloss" class="box mono">(chưa có)</div>
+
+            <div class="label">Từ chưa có video</div>
+            <div id="outMissing" class="box mono">(chưa có)</div>
+          </div>
+
+          <div class="result-col result-col--video">
+            <div class="label">Video ngôn ngữ ký hiệu</div>
+            <div id="signPlayer" class="player">
+              <div class="playerControls" aria-label="Sign player controls">
+                <div class="playerButtons">
+                  <button id="btnPrev" class="btn" disabled type="button" aria-label="Previous token">
+                    ◀
+                  </button>
+                  <button id="btnPlay" class="btn primary" disabled type="button" aria-label="Play sequence">
+                    Phát
+                  </button>
+                  <button id="btnNext" class="btn" disabled type="button" aria-label="Next token">
+                    ▶
+                  </button>
+                </div>
+
+                <div class="playerProgress" aria-label="Playback progress">
+                  <div class="progressTrack" aria-hidden="true">
+                    <div id="progressFill" class="progressFill"></div>
+                  </div>
+                  <div class="progressMeta">
+                    <span class="mono" id="activeIndex">0</span>/<span class="mono" id="activeTotal">0</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="playerFrame">
+                <div id="signPlaceholder" class="placeholder muted">
+                  Chưa có video để phát
+                </div>
+                <video id="signVideo" class="media video" playsinline hidden></video>
+                <img id="signImage" class="media video" alt="" hidden />
+              </div>
+
+              <div class="playerMeta">
+                <div class="label label--tight">Từ hiện tại</div>
+                <div class="box mono" id="activeToken">(chưa có)</div>
+              </div>
+
+              <div class="label label--spaced">Danh sách từ</div>
+              <div id="signSequence" class="sequence"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+      </main>
+    </div>
+
+    <script src="/app.js"></script>
+  </body>
+</html>
+
+
+
+
+
+

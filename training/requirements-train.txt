@@ -1,0 +1,8 @@
+accelerate>=0.34.0
+datasets>=2.21.0
+evaluate>=0.4.3
+jiwer>=3.0.5
+librosa>=0.10.2
+numpy>=1.26.0
+soundfile>=0.12.1
+transformers>=4.44.0

@@ -1,0 +1,3 @@
+audio_path,text,split
+train/waves/VIVOSSPK01_R001.wav,khach san,train
+train/waves/VIVOSSPK01_R002.wav,chi bang cach luon no luc thi cuoi cung ban moi duoc den dap,valid
