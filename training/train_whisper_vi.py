@@ -12,44 +12,44 @@ import evaluate
 import librosa
 import numpy as np
 import torch
-from datasets import DatasetDict, load_dataset
+from datasets import DatasetDict, Dataset
 from transformers import (
     Seq2SeqTrainer,
     Seq2SeqTrainingArguments,
     WhisperForConditionalGeneration,
     WhisperProcessor,
-    BitsAndBytesConfig,
 )
-from peft import prepare_model_for_kbit_training, LoraConfig, get_peft_model
-
-_DEFAULT_CSV = os.path.join(_SCRIPT_DIR, "dataset_train.csv")
-
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Fine-tune Whisper Large-v3 (QLoRA) tối ưu cho RTX 5060 Ti.",
+        description="Full Fine-tune Whisper MEDIUM trực tiếp từ VIVOS (Tối ưu sinh tồn cho GPU).",
     )
-    parser.add_argument("--csv_path", default=_DEFAULT_CSV)
-    parser.add_argument("--model_id", default="openai/whisper-large-v3", help="Base checkpoint tốt nhất hiện tại.")
-    parser.add_argument("--output_dir", default="o:/VSL/training/outputs/whisper-vi-5060ti")
+    parser.add_argument("--vivos_dir", default=_SCRIPT_DIR, help="Thư mục chứa 'train' và 'test' của VIVOS")
+    
+    # 1. ĐÃ ĐỔI SANG MÔ HÌNH MEDIUM
+    parser.add_argument("--model_id", default="openai/whisper-medium") 
+    parser.add_argument("--output_dir", default="o:/VSL/training/outputs/whisper-vi-vivos-medium")
     parser.add_argument("--language", default="vi")
     parser.add_argument("--task", default="transcribe")
     parser.add_argument("--num_train_epochs", type=int, default=3)
     
-    # LoRA cần Learning Rate cao hơn Full Fine-Tuning
-    parser.add_argument("--learning_rate", type=float, default=1e-4)
+    # Full Fine-tuning giữ nguyên Learning rate thấp
+    parser.add_argument("--learning_rate", type=float, default=1e-5)
     
-    # --- TỐI ƯU CHO RTX 5060 Ti ---
-    parser.add_argument("--train_batch_size", type=int, default=4)
-    parser.add_argument("--eval_batch_size", type=int, default=4)
-    parser.add_argument("--gradient_accumulation_steps", type=int, default=8) # Effective Batch = 32
+    # 2. CHẾ ĐỘ SINH TỒN CHO VRAM (Ép Batch Size xuống 1)
+    parser.add_argument("--train_batch_size", type=int, default=1)
+    parser.add_argument("--eval_batch_size", type=int, default=1)
+    parser.add_argument("--gradient_accumulation_steps", type=int, default=16) # Bù lại batch size nhỏ
     parser.add_argument("--max_audio_seconds", type=float, default=25.0)
     # -------------------------------
     
     parser.add_argument("--warmup_steps", type=int, default=50)
     parser.add_argument("--logging_steps", type=int, default=10)
-    parser.add_argument("--eval_steps", type=int, default=100)
-    parser.add_argument("--save_steps", type=int, default=100)
+    
+    # 3. GIÃN CÁC BƯỚC LƯU MÔ HÌNH ĐỂ MÁY ĐỠ NẶNG
+    parser.add_argument("--eval_steps", type=int, default=500)
+    parser.add_argument("--save_steps", type=int, default=500)
+    
     parser.add_argument("--generation_max_length", type=int, default=200)
     parser.add_argument("--weight_decay", type=float, default=0.01)
     parser.add_argument("--seed", type=int, default=42)
@@ -74,38 +74,45 @@ class DataCollatorSpeechSeq2SeqWithPadding:
         batch["labels"] = labels
         return batch
 
-
 def normalize_text(s: str) -> str:
     return " ".join(str(s).strip().lower().split())
 
-def resolve_audio_path(csv_path: str, audio_path: str) -> str:
-    p = str(audio_path).strip()
-    if os.path.isabs(p):
-        return os.path.normpath(p)
-    base = os.path.dirname(os.path.abspath(csv_path))
-    return os.path.normpath(os.path.join(base, p))
+def build_dataset_from_vivos(vivos_dir: str, max_audio_seconds: float) -> DatasetDict:
+    data = {"train": [], "validation": []}
+    print(f"Đang quét thư mục VIVOS tại: {vivos_dir}")
+    
+    for split in ["train", "test"]:
+        mapped_split = "validation" if split == "test" else "train"
+        prompts_file = os.path.join(vivos_dir, split, "prompts.txt")
+        waves_dir = os.path.join(vivos_dir, split, "waves")
+        
+        if not os.path.exists(prompts_file):
+            print(f"BỎ QUA: Không tìm thấy {prompts_file}")
+            continue
 
+        with open(prompts_file, "r", encoding="utf-8") as f:
+            for line in f:
+                parts = line.strip().split(" ", 1)
+                if len(parts) != 2:
+                    continue
+                    
+                utterance_id, text = parts
+                speaker_id = utterance_id.split("_")[0] 
+                audio_path = os.path.abspath(os.path.join(waves_dir, speaker_id, f"{utterance_id}.wav"))
+                
+                if os.path.exists(audio_path):
+                    data[mapped_split].append({
+                        "audio_path": audio_path,
+                        "text": normalize_text(text)
+                    })
 
-def build_dataset(csv_path: str, max_audio_seconds: float) -> DatasetDict:
-    raw = load_dataset("csv", data_files=csv_path)["train"]
+    if not data["train"] or not data["validation"]:
+        raise ValueError("Lỗi: Không tìm thấy file dữ liệu VIVOS.")
 
-    print("Building dataset with multiprocessing...")
-    raw = raw.map(
-        lambda x: {
-            "audio_path": resolve_audio_path(csv_path, x["audio_path"]),
-            "split": str(x["split"]).strip().lower(),
-            "text": normalize_text(x["text"]),
-        },
-        num_proc=os.cpu_count() 
-    )
-
-    train_ds = raw.filter(lambda x: x["split"] == "train")
-    valid_ds = raw.filter(lambda x: x["split"] in {"valid", "validation"})
-
-    if len(train_ds) == 0 or len(valid_ds) == 0:
-        raise ValueError("CSV must include both train and validation rows.")
-
+    train_ds = Dataset.from_list(data["train"])
+    valid_ds = Dataset.from_list(data["validation"])
     ds = DatasetDict({"train": train_ds, "validation": valid_ds})
+    print(f"Đã nạp {len(train_ds)} mẫu train, {len(valid_ds)} mẫu validation.")
 
     def load_audio(example):
         path = example["audio_path"]
@@ -123,16 +130,14 @@ def build_dataset(csv_path: str, max_audio_seconds: float) -> DatasetDict:
     ds = ds.filter(lambda x: x["duration_sec"] <= max_audio_seconds)
     return ds
 
-
 def main():
     args = parse_args()
     os.makedirs(args.output_dir, exist_ok=True)
 
-    # Bật TF32 cho NVIDIA 5060 Ti (tăng tốc độ tính toán ma trận)
     if torch.cuda.is_available():
         torch.backends.cuda.matmul.allow_tf32 = True
 
-    dataset = build_dataset(args.csv_path, args.max_audio_seconds)
+    dataset = build_dataset_from_vivos(args.vivos_dir, args.max_audio_seconds)
 
     print("Initializing Processor...")
     processor = WhisperProcessor.from_pretrained(args.model_id, language=args.language, task=args.task)
@@ -153,18 +158,9 @@ def main():
         num_proc=os.cpu_count(),
     )
 
-    print("Loading Model Large-v3 with 4-bit Quantization...")
-    # Cấu hình Bfloat16 cực kỳ quan trọng cho RTX 5000 series
-    bnb_config = BitsAndBytesConfig(
-        load_in_4bit=True,
-        bnb_4bit_use_double_quant=True,
-        bnb_4bit_quant_type="nf4",
-        bnb_4bit_compute_dtype=torch.bfloat16 
-    )
-
+    print(f"Loading Model {args.model_id} in full precision (No LoRA)...")
     model = WhisperForConditionalGeneration.from_pretrained(
         args.model_id,
-        quantization_config=bnb_config,
         device_map="auto"
     )
 
@@ -173,22 +169,8 @@ def main():
     model.generation_config.forced_decoder_ids = None
     model.generation_config.suppress_tokens = []
     
-    # Bắt buộc tắt cache để dùng Gradient Checkpointing
+    # Bắt buộc tắt cache để dùng Gradient Checkpointing (Sống còn với mô hình Medium)
     model.config.use_cache = False
-
-    print("Injecting LoRA Adapters...")
-    model = prepare_model_for_kbit_training(model)
-
-    lora_config = LoraConfig(
-        r=32,
-        lora_alpha=64,
-        target_modules=["q_proj", "v_proj"],
-        lora_dropout=0.05,
-        bias="none"
-    )
-
-    model = get_peft_model(model, lora_config)
-    model.print_trainable_parameters()
 
     data_collator = DataCollatorSpeechSeq2SeqWithPadding(processor=processor)
     wer_metric = evaluate.load("wer")
@@ -211,7 +193,7 @@ def main():
         per_device_train_batch_size=args.train_batch_size,
         per_device_eval_batch_size=args.eval_batch_size,
         gradient_accumulation_steps=args.gradient_accumulation_steps,
-        gradient_checkpointing=True,
+        gradient_checkpointing=True, # Tính năng này giúp tiết kiệm 40% VRAM
         learning_rate=args.learning_rate,
         warmup_steps=args.warmup_steps,
         weight_decay=args.weight_decay,
@@ -220,18 +202,19 @@ def main():
         eval_strategy="steps",
         eval_steps=args.eval_steps,
         save_steps=args.save_steps,
+        save_total_limit=2, # Chỉ giữ lại 2 checkpoint tốt nhất để tiết kiệm ổ cứng
         logging_steps=args.logging_steps,
         predict_with_generate=True,
         generation_max_length=args.generation_max_length,
         fp16=False,
-        bf16=True, # Bật Bfloat16 cho 5060 Ti
+        bf16=True, 
+        optim="adamw_torch_fused", 
         dataloader_num_workers=os.cpu_count() // 2,
         report_to="none",
         load_best_model_at_end=True,
         metric_for_best_model="wer",
         greater_is_better=False,
         seed=args.seed,
-        remove_unused_columns=False, # Quan trọng: Bắt buộc False khi dùng PEFT
     )
 
     trainer = Seq2SeqTrainer(
@@ -244,12 +227,11 @@ def main():
         processing_class=processor.tokenizer,
     )
 
-    print("Bắt đầu huấn luyện...")
+    print("Bắt đầu huấn luyện MEDIUM FULL FINE-TUNING...")
     trainer.train()
     
-    print("Saving PEFT Adapters...")
-    # Chỉ lưu các trọng số LoRA (rất nhẹ, khoảng vài chục MB)
-    model.save_pretrained(args.output_dir)
+    print("Đang lưu toàn bộ mô hình...")
+    trainer.save_model(args.output_dir)
     processor.save_pretrained(args.output_dir)
 
     metrics = trainer.evaluate()
@@ -257,7 +239,7 @@ def main():
         for k, v in metrics.items():
             f.write(f"{k}: {v}\n")
             
-    print(f"Hoàn tất! Model (Adapter) lưu tại: {args.output_dir}")
+    print(f"Hoàn tất! Model Medium hoàn chỉnh lưu tại: {args.output_dir}")
     print(metrics)
 
 if __name__ == "__main__":

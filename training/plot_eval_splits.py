@@ -25,7 +25,7 @@ from hf_cache_env import ensure_o_drive_cache
 ensure_o_drive_cache(_SCRIPT_DIR)
 
 from typing import Any, Dict, List, Tuple
-_DEFAULT_MODEL = os.path.join(_SCRIPT_DIR, "outputs", "whisper-vi-50w")
+_DEFAULT_MODEL = os.path.join(_SCRIPT_DIR, "outputs")
 _DEFAULT_CSV = os.path.join(_SCRIPT_DIR, "dataset_train.csv")
 _DEFAULT_PNG = os.path.join(_SCRIPT_DIR, "outputs", "eval_split_comparison.png")
 _DEFAULT_JSON = os.path.join(_SCRIPT_DIR, "outputs", "eval_split_metrics.json")

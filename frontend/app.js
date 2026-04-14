@@ -79,7 +79,7 @@ let mediaRecorder = null;
 let chunks = [];
 let lastBlob = null;
 let lastMime = "";
-/** Linear gain on mic graph (1 = tắt). Opus/WebRTC thường thu hơi nhỏ hơn nghe trực tiếp. */
+
 const MIC_GAIN_LINEAR = 1.55;
 let micGraphCleanup = null;
 

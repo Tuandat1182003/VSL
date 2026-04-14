@@ -136,7 +136,6 @@ async function transcribeWavWithPython(wavPath, { pythonBin, scriptPath, model, 
     ({ stdout } = await runCmd(py, args, {
       env: {
         ...trainingHfCacheEnv(),
-        // Force UTF-8 for Vietnamese output when Python stdout is piped (Windows)
         PYTHONUTF8: "1",
         PYTHONIOENCODING: "utf-8"
       }
