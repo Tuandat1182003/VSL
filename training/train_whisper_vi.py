@@ -14,6 +14,7 @@ import numpy as np
 import torch
 from datasets import DatasetDict, Dataset
 from transformers import (
+    EarlyStoppingCallback,
     Seq2SeqTrainer,
     Seq2SeqTrainingArguments,
     WhisperForConditionalGeneration,
@@ -22,36 +23,47 @@ from transformers import (
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Full Fine-tune Whisper MEDIUM trực tiếp từ VIVOS (Tối ưu sinh tồn cho GPU).",
+        description="Full Fine-tune Whisper LARGE V3 trực tiếp từ VIVOS — Best Quality trên RTX 5060 Ti 16GB.",
     )
     parser.add_argument("--vivos_dir", default=_SCRIPT_DIR, help="Thư mục chứa 'train' và 'test' của VIVOS")
     
-    # 1. ĐÃ ĐỔI SANG MÔ HÌNH MEDIUM
-    parser.add_argument("--model_id", default="openai/whisper-medium") 
-    parser.add_argument("--output_dir", default="o:/VSL/training/outputs/whisper-vi-vivos-medium")
+    # 1. ĐÃ ĐỔI SANG MÔ HÌNH LARGE V3
+    parser.add_argument("--model_id", default="openai/whisper-large-v3") 
+    parser.add_argument("--output_dir", default="o:/VSL/training/outputs/whisper-vi-vivos-large-v3")
     parser.add_argument("--language", default="vi")
     parser.add_argument("--task", default="transcribe")
-    parser.add_argument("--num_train_epochs", type=int, default=3)
+    # Để 10 epoch — Early Stopping sẽ tự dừng tại điểm tốt nhất, không cần lo overfitting
+    parser.add_argument("--num_train_epochs", type=int, default=10)
     
-    # Full Fine-tuning giữ nguyên Learning rate thấp
-    parser.add_argument("--learning_rate", type=float, default=1e-5)
+    # Full Fine-tuning: Learning rate thấp, ổn định cho Large V3
+    parser.add_argument("--learning_rate", type=float, default=5e-6)
     
-    # 2. CHẾ ĐỘ SINH TỒN CHO VRAM (Ép Batch Size xuống 1)
-    parser.add_argument("--train_batch_size", type=int, default=1)
-    parser.add_argument("--eval_batch_size", type=int, default=1)
-    parser.add_argument("--gradient_accumulation_steps", type=int, default=16) # Bù lại batch size nhỏ
+    # 2. TỐI ƯU VRAM CHO RTX 5060 Ti 16GB
+    # Large V3 ~3GB weights (bf16) + gradient checkpointing + 8-bit Adam → vừa 16GB
+    parser.add_argument("--train_batch_size", type=int, default=2)  # 5060 Ti 16GB chịu được batch=2
+    parser.add_argument("--eval_batch_size", type=int, default=2)
+    parser.add_argument("--gradient_accumulation_steps", type=int, default=8)  # effective batch = 16
     parser.add_argument("--max_audio_seconds", type=float, default=25.0)
     # -------------------------------
     
-    parser.add_argument("--warmup_steps", type=int, default=50)
+    # Warmup dài hơn → LR tăng nhẹ nhàng, tránh phá vỡ trọng số Large V3 ban đầu
+    parser.add_argument("--warmup_steps", type=int, default=200)
     parser.add_argument("--logging_steps", type=int, default=10)
     
-    # 3. GIÃN CÁC BƯỚC LƯU MÔ HÌNH ĐỂ MÁY ĐỠ NẶNG
-    parser.add_argument("--eval_steps", type=int, default=500)
-    parser.add_argument("--save_steps", type=int, default=500)
+    # 3. EVAL THƯỜNG XUYÊN HƠN → bắt đúng checkpoint tốt nhất
+    # eval mỗi 200 bước: đủ để theo dõi tiến độ mà không chậm quá
+    parser.add_argument("--eval_steps", type=int, default=200)
+    parser.add_argument("--save_steps", type=int, default=200)
+    
+    # 4. EARLY STOPPING — dừng khi WER không cải thiện đủ
+    # patience=3: chịu đựng 3 lần eval liên tiếp không tốt hơn mới dừng
+    # threshold=0.001: cải thiện dưới 0.1% WER coi như không đổi
+    parser.add_argument("--early_stopping_patience", type=int, default=3)
+    parser.add_argument("--early_stopping_threshold", type=float, default=0.001)
     
     parser.add_argument("--generation_max_length", type=int, default=200)
     parser.add_argument("--weight_decay", type=float, default=0.01)
+
     parser.add_argument("--seed", type=int, default=42)
     return parser.parse_args()
 
@@ -136,6 +148,8 @@ def main():
 
     if torch.cuda.is_available():
         torch.backends.cuda.matmul.allow_tf32 = True
+        # cuDNN benchmark: tự chọn kernel nhanh nhất cho shape cố định → tốc độ tốt hơn trên 5060 Ti
+        torch.backends.cudnn.benchmark = True
 
     dataset = build_dataset_from_vivos(args.vivos_dir, args.max_audio_seconds)
 
@@ -158,9 +172,11 @@ def main():
         num_proc=os.cpu_count(),
     )
 
-    print(f"Loading Model {args.model_id} in full precision (No LoRA)...")
+    print(f"Loading Model {args.model_id} in BF16 + Flash Attention 2 (tối ưu RTX 5060 Ti 16GB)...")
     model = WhisperForConditionalGeneration.from_pretrained(
         args.model_id,
+        torch_dtype=torch.bfloat16,   # Tải thẳng bf16 → tiết kiệm ~3GB VRAM so với fp32
+        attn_implementation="flash_attention_2",  # Flash Attn 2 → nhanh hơn 30%, ít VRAM hơn
         device_map="auto"
     )
 
@@ -169,7 +185,7 @@ def main():
     model.generation_config.forced_decoder_ids = None
     model.generation_config.suppress_tokens = []
     
-    # Bắt buộc tắt cache để dùng Gradient Checkpointing (Sống còn với mô hình Medium)
+    # Bắt buộc tắt cache để dùng Gradient Checkpointing (Sống còn với Large V3)
     model.config.use_cache = False
 
     data_collator = DataCollatorSpeechSeq2SeqWithPadding(processor=processor)
@@ -193,23 +209,27 @@ def main():
         per_device_train_batch_size=args.train_batch_size,
         per_device_eval_batch_size=args.eval_batch_size,
         gradient_accumulation_steps=args.gradient_accumulation_steps,
-        gradient_checkpointing=True, # Tính năng này giúp tiết kiệm 40% VRAM
+        gradient_checkpointing=True,       # tiết kiệm ~40% VRAM cho Large V3
         learning_rate=args.learning_rate,
         warmup_steps=args.warmup_steps,
+        lr_scheduler_type="cosine",          # cosine decay → hội tụ tốt hơn linear, ít bị kẹt
         weight_decay=args.weight_decay,
         max_grad_norm=1.0,
+        label_smoothing_factor=args.label_smoothing_factor,  # chống overconfidence
         num_train_epochs=args.num_train_epochs,
         eval_strategy="steps",
         eval_steps=args.eval_steps,
         save_steps=args.save_steps,
-        save_total_limit=2, # Chỉ giữ lại 2 checkpoint tốt nhất để tiết kiệm ổ cứng
+        save_total_limit=3,                  # giữ 3 checkpoint → an toàn hơn khi rollback
         logging_steps=args.logging_steps,
         predict_with_generate=True,
         generation_max_length=args.generation_max_length,
         fp16=False,
-        bf16=True, 
-        optim="adamw_torch_fused", 
+        bf16=True,
+        # adamw_bnb_8bit: 8-bit Adam → cắt đôi bộ nhớ optimizer (~2GB tiết kiệm)
+        optim="adamw_bnb_8bit",
         dataloader_num_workers=os.cpu_count() // 2,
+        dataloader_pin_memory=True,         # tăng tốc chuyển dữ liệu CPU→GPU
         report_to="none",
         load_best_model_at_end=True,
         metric_for_best_model="wer",
@@ -225,9 +245,16 @@ def main():
         data_collator=data_collator,
         compute_metrics=compute_metrics,
         processing_class=processor.tokenizer,
+        callbacks=[
+            # Dừng sớm nếu WER không cải thiện quá threshold sau `patience` lần eval
+            EarlyStoppingCallback(
+                early_stopping_patience=args.early_stopping_patience,
+                early_stopping_threshold=args.early_stopping_threshold,
+            )
+        ],
     )
 
-    print("Bắt đầu huấn luyện MEDIUM FULL FINE-TUNING...")
+    print("Bắt đầu huấn luyện LARGE V3 FULL FINE-TUNING...")
     trainer.train()
     
     print("Đang lưu toàn bộ mô hình...")
@@ -239,7 +266,7 @@ def main():
         for k, v in metrics.items():
             f.write(f"{k}: {v}\n")
             
-    print(f"Hoàn tất! Model Medium hoàn chỉnh lưu tại: {args.output_dir}")
+    print(f"Hoàn tất! Model Large V3 hoàn chỉnh lưu tại: {args.output_dir}")
     print(metrics)
 
 if __name__ == "__main__":
