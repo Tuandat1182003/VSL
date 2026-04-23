@@ -619,6 +619,61 @@ details > summary::marker {
   color: var(--accent);
 }
 
+/* ── Upload divider ("hoặc") ─────────────────────────────── */
+.upload-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 14px 0 10px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.upload-divider::before,
+.upload-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+/* ── Upload button ───────────────────────────────────────── */
+.btn--upload {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border-style: dashed;
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-muted);
+  transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.btn--upload:hover:not(:disabled) {
+  background: rgba(37, 99, 235, 0.14);
+  border-color: var(--accent-hover);
+  color: var(--accent-hover);
+  box-shadow: var(--shadow-sm);
+}
+
+.btn--upload svg {
+  flex-shrink: 0;
+}
+
+/* File selected state */
+.btn--upload.has-file {
+  border-color: #16a34a;
+  color: #16a34a;
+  background: #f0fdf4;
+}
+
+.row--upload {
+  margin-top: 4px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .btn,
   .demoChip,

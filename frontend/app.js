@@ -25,7 +25,14 @@ const els = {
   activeTotal: document.getElementById("activeTotal"),
   progressFill: document.getElementById("progressFill"),
   signSequence: document.getElementById("signSequence"),
-  debugJson: document.getElementById("debugJson")
+  debugJson: document.getElementById("debugJson"),
+  // File-upload controls
+  fileInput: document.getElementById("fileInput"),
+  btnUpload: document.getElementById("btnUpload"),
+  btnSendFile: document.getElementById("btnSendFile"),
+  filePreview: document.getElementById("filePreview"),
+  fileMeta: document.getElementById("fileMeta"),
+  fileHint: document.getElementById("fileHint")
 };
 
 let statusTimer = null;
@@ -492,9 +499,72 @@ els.btnConvertText.addEventListener("click", async () => {
     els.btnConvertText.disabled = false;
   }
 });
+// ── File Upload ──────────────────────────────────────────────────────────────
 
+let uploadedFile = null;
 
+// Clicking the styled button opens the hidden file input
+if (els.btnUpload) {
+  els.btnUpload.addEventListener("click", () => {
+    if (els.fileInput) els.fileInput.click();
+  });
+}
 
+// When the user picks a file, update the button label, show a preview
+if (els.fileInput) {
+  els.fileInput.addEventListener("change", () => {
+    const file = els.fileInput.files && els.fileInput.files[0];
+    if (!file) return;
 
+    uploadedFile = file;
 
+    // Update button appearance
+    els.btnUpload.classList.add("has-file");
+    const svgEl = els.btnUpload.querySelector("svg");
+    const label = svgEl
+      ? svgEl.outerHTML + " " + file.name
+      : file.name;
+    els.btnUpload.innerHTML = label;
+    els.fileHint.textContent = `${(file.size / 1024).toFixed(0)} KB — ${file.type || "audio"}`;
+
+    // Preview the audio
+    const url = URL.createObjectURL(file);
+    els.filePreview.src = url;
+    els.filePreview.hidden = false;
+    els.fileMeta.textContent = `File: ${file.name} (${(file.size / 1024).toFixed(0)} KB)`;
+    els.btnSendFile.disabled = false;
+
+    showStatus(`Đã chọn: ${file.name}`, "info");
+  });
+}
+
+// Send the uploaded file to the transcribe endpoint
+if (els.btnSendFile) {
+  els.btnSendFile.addEventListener("click", async () => {
+    if (!uploadedFile) return;
+
+    els.btnSendFile.disabled = true;
+    els.btnSendFile.textContent = "Đang xử lý...";
+    showStatus("Đang nhận dạng giọng nói từ file…", "info");
+
+    try {
+      const fd = new FormData();
+      fd.append("audio", uploadedFile, uploadedFile.name);
+
+      const r = await fetch("/api/transcribe", { method: "POST", body: fd });
+      const j = await r.json();
+      if (!r.ok) throw new Error((j && j.error) || "Transcribe failed");
+
+      const text = j.text || "";
+      els.textInput.value = text;
+      await setOutput({ text, sign: j.sign, raw: j });
+      showStatus("Hoàn tất nhận dạng từ file âm thanh.", "ok");
+    } catch (e) {
+      showStatus(String(e && e.message ? e.message : e), "bad");
+    } finally {
+      els.btnSendFile.textContent = "Chuyển sang text";
+      els.btnSendFile.disabled = false;
+    }
+  });
+}
 
